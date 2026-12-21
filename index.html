@@ -139,6 +139,11 @@ max-width:1500px;margin:0 auto;flex-wrap:nowrap;justify-content:center}
 .sheet canvas{flex:0 0 auto;max-width:100%;background:#fff;box-shadow:0 6px 24px #0008;border-radius:3px}
 .viewer img{max-width:100%;max-height:88vh;object-fit:contain;background:#fff;border-radius:6px}
 .viewer .close{align-self:flex-end;margin-bottom:8px}
+.pastebox{width:100%;max-width:660px;background:#fff;border-radius:14px;padding:12px 14px}
+.pastebox .hint{font-size:14px;color:var(--mut);margin:0 0 8px;line-height:1.7}
+.pastebox textarea{width:100%;min-height:210px;border:1px solid var(--line);border-radius:10px;padding:11px 12px;
+font-size:16px;line-height:1.8;background:#fcfbf8;color:var(--ink);resize:vertical;margin-bottom:8px}
+.pastebox textarea:focus{outline:2px solid #c19a3d55;border-color:var(--gold);background:#fff}
 .toast{position:fixed;inset-inline:0;bottom:82px;z-index:70;display:flex;justify-content:center;pointer-events:none}
 .toast div{background:#1f2937;color:#fff;padding:11px 16px;border-radius:12px;font-size:15px;box-shadow:0 6px 18px #0004;max-width:92vw}
 .toast.ok div{background:#1f7a4d}
@@ -201,6 +206,7 @@ max-width:1500px;margin:0 auto;flex-wrap:nowrap;justify-content:center}
         <label>الخط <select id="fontSel"></select></label>
         <label>الحجم <select id="sizeSel"></select></label>
       </div>
+      <button id="btnPaste" class="btn ghost" type="button">لصق البيانات</button>
       <button id="btnPreview" class="btn ghost" type="button">معاينة</button>
     </div>
 
@@ -255,6 +261,19 @@ max-width:1500px;margin:0 auto;flex-wrap:nowrap;justify-content:center}
   </div>
   <p id="sheetWarn" class="warn hidden">المحتوى أطول من صفحة واحدة — قلّل حجم الخط أو اختصر النص.</p>
   <canvas id="sheetCanvas"></canvas>
+</div>
+
+<div id="pasteSheet" class="sheet hidden">
+  <div class="bar">
+    <button id="pasteClose" class="btn" type="button">إلغاء</button>
+    <strong>لصق البيانات</strong>
+    <button id="pasteApply" class="btn primary" type="button">تعبئة الحقول</button>
+  </div>
+  <div class="pastebox">
+    <p class="hint">الصق السطور، كل بيان في سطر: اسم الحقل ثم «:» ثم القيمة، مثل<br><b>اسم الموظف: ...</b> و <b>الرقم القومي: ...</b></p>
+    <textarea id="pasteText" rows="10" spellcheck="false" placeholder="اسم الموظف: &#10;الرقم القومي: &#10;محل الإقامة: "></textarea>
+    <p class="hint">أي حقل غير مذكور يبقى كما هو. لا يغيّر التطبيق الأرقام ولا يصحّحها.</p>
+  </div>
 </div>
 
 <div id="imgViewer" class="viewer hidden">
@@ -449,6 +468,98 @@ function renderForm() {
          onInput: (v) => { m.free.sign = v; touch(); } });
   }
   $('#formTitle').textContent = m.template === 'employee' ? 'بيانات الموظف' : 'محتوى الورقة';
+  $('#btnPaste').classList.toggle('hidden', m.template !== 'employee');
+}
+
+/* ---------- لصق البيانات ---------- */
+const FIELD_ALIASES = {
+  entity: ['الجهة', 'الترويسة', 'اسم الجهة', 'الجهة التابع لها', 'الإدارة', 'جهة العمل'],
+  name: ['اسم الموظف', 'الاسم', 'اسم الموظف رباعي', 'الاسم رباعي', 'اسم'],
+  nid: ['الرقم القومي', 'رقم البطاقة', 'بطاقة الرقم القومي', 'الرقم القومي للموظف'],
+  ins: ['الرقم التأميني', 'رقم التأمين', 'التأميني', 'رقم التأمينات'],
+  addr: ['محل الإقامة', 'العنوان', 'الإقامة', 'محل السكن', 'العنوان بالتفصيل'],
+  marital: ['الحالة الاجتماعية', 'الاجتماعية', 'الحالة الإجتماعية'],
+  kids: ['عدد الأطفال', 'الأطفال', 'عدد الاولاد', 'الاطفال'],
+  phone: ['رقم الهاتف', 'الهاتف', 'الموبايل', 'رقم الموبايل', 'التليفون', 'رقم التليفون'],
+  job: ['التخصص المهني الحالي', 'التخصص المهني', 'التخصص', 'المهنة', 'الوظيفة', 'الوظيفة الحالية'],
+  edu: ['المؤهل الدراسي', 'المؤهل', 'المؤهل التعليمي', 'التعليم'],
+  pledge: ['التعهد', 'سطر التعهد', 'الإقرار'],
+  date: ['التاريخ'],
+  sigLabel: ['التوقيع', 'سطر التوقيع']
+};
+const PASTE_KEYS = ['entity', 'name', 'nid', 'ins', 'addr', 'marital', 'kids', 'phone', 'job', 'edu'];
+
+function normAr(s) {
+  return String(s == null ? '' : s)
+    .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/[ىئ]/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ة/g, 'ه')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+function parsePaste(text) {
+  const out = [];
+  String(text || '').replace(/\r/g, '').split('\n').forEach((line) => {
+    const raw = line.trim();
+    if (!raw) return;
+    const m = raw.match(/^(.{2,60}?)\s*[:：=]\s*(.+)$/);
+    if (!m) return;
+    out.push({ label: m[1].trim(), value: m[2].trim() });
+  });
+  return out;
+}
+function matchField(label) {
+  const n = normAr(label);
+  if (!n) return null;
+  for (const k of Object.keys(FIELD_ALIASES)) {
+    for (const al of FIELD_ALIASES[k]) if (normAr(al) === n) return k;
+  }
+  if (n.length < 6) return null;
+  let best = null, bestLen = 0, tie = false;
+  for (const k of Object.keys(FIELD_ALIASES)) {
+    for (const al of FIELD_ALIASES[k]) {
+      const na = normAr(al);
+      if (na.length < 4) continue;
+      if (n.indexOf(na) >= 0 || na.indexOf(n) >= 0) {
+        if (na.length > bestLen) { best = k; bestLen = na.length; tie = false; }
+        else if (na.length === bestLen && best !== k) { tie = true; }
+      }
+    }
+  }
+  return tie ? null : best;
+}
+function applyPaste() {
+  const m = state.model;
+  if (!m || m.template !== 'employee') return;
+  const items = parsePaste($('#pasteText').value);
+  const filled = new Set();
+  items.forEach((it) => {
+    if (!it.value) return;
+    const k = matchField(it.label);
+    if (!k) return;
+    if (k === 'entity') m.entity = it.value;
+    else m.fields[k] = it.value;
+    filled.add(k);
+  });
+  renderForm();
+  state.dirty = true;
+  schedulePreview();
+  saveDraft();
+  $('#pasteSheet').classList.add('hidden');
+  if (!filled.size) {
+    toast('لم أتعرّف على أي حقل — تأكد أن كل سطر بالشكل: الاسم: القيمة', 'err');
+    return;
+  }
+  const empties = PASTE_KEYS.filter((k) => {
+    const v = k === 'entity' ? m.entity : m.fields[k];
+    return !String(v == null ? '' : v).trim();
+  }).map((k) => (k === 'entity' ? 'الجهة' : (EMP_FIELDS.find((f) => f.k === k) || {}).label));
+  let msg = 'تم تعبئة ' + filled.size + ' حقول';
+  if (empties.length) msg += ' — وبقيت فارغة: ' + empties.join('، ');
+  toast(msg, 'ok');
 }
 
 function touch() {
@@ -1014,6 +1125,14 @@ function init() {
     if (!confirm('حذف صورة الورقة الأصلية؟')) return;
     state.imgBlob = null; state.thumb = null; showImage(); state.dirty = true;
   });
+
+  $('#btnPaste').addEventListener('click', () => {
+    $('#pasteText').value = '';
+    $('#pasteSheet').classList.remove('hidden');
+    setTimeout(() => { try { $('#pasteText').focus(); } catch (e) {} }, 60);
+  });
+  $('#pasteClose').addEventListener('click', () => $('#pasteSheet').classList.add('hidden'));
+  $('#pasteApply').addEventListener('click', applyPaste);
 
   const openSheet = () => { $('#previewSheet').classList.remove('hidden'); drawSheet(); };
   $('#btnPreview').addEventListener('click', openSheet);
