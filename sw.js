@@ -1,12 +1,15 @@
 /* ورقة — service worker
    يخزّن ملفات التطبيق فقط للعمل بلا إنترنت.
+   كل ملف يُخزَّن على حدة، فإن غاب ملف (أيقونة مثلاً) لا يفشل التثبيت.
    لا يحذف إلا الكاشات التي تبدأ ببادئة waraqa- حتى لا يتعارض مع تطبيقات أخرى على نفس النطاق. */
 const CACHE = 'waraqa-v1';
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(
-    caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting())
+    caches.open(CACHE)
+      .then((c) => Promise.all(ASSETS.map((a) => c.add(a).catch(() => null))))
+      .then(() => self.skipWaiting())
   );
 });
 
